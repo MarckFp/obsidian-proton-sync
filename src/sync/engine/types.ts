@@ -213,6 +213,13 @@ export type EngineHooks = {
      * see `SyncEngine.watchDevices`.
      */
     onDevicesChanged?: () => void;
+    /**
+     * This device is sending a file or folder to Drive under a name that
+     * Windows and Android cannot store, such as one with a `?`; see
+     * `nameProblem`. `path` is the part of the path to rename. Reported once
+     * per path and session, and never on Windows, which cannot make such names.
+     */
+    onUnportableName?: (path: string) => void;
 };
 
 /** Where this vault keeps things the path filter needs to know about. */

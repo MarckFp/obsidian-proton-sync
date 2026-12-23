@@ -145,6 +145,55 @@ export function windowsName(name: string, n = 1): string | null {
     return `${stem || 'unnamed'} (renamed for Windows${n === 1 ? '' : ` ${n}`})${extension}`;
 }
 
+/**
+ * What keeps some devices from storing a name, or null when every device can.
+ *
+ * The same rules as {@link windowsName}, and they matter beyond Windows:
+ * Android keeps vaults in shared storage, which refuses the same characters,
+ * so a note named `What?.md` on a Mac or Linux uploads fine and then cannot
+ * be written on the phone.
+ */
+export type NameProblem =
+    | { kind: 'characters'; characters: string[] }
+    | { kind: 'trailing' }
+    | { kind: 'reserved' };
+
+export function nameProblem(name: string): NameProblem | null {
+    const characters = [...new Set([...name].filter(windowsForbids))];
+    if (characters.length > 0) {
+        return { kind: 'characters', characters };
+    }
+    if (/[. ]$/.test(name)) {
+        return { kind: 'trailing' };
+    }
+    return WINDOWS_RESERVED.test(name.split('.')[0].trimEnd()) ? { kind: 'reserved' } : null;
+}
+
+/**
+ * The shallowest part of a path, folder or file, whose name not every device
+ * can store; see {@link nameProblem}. Null when the whole path is fine.
+ */
+export function unportablePrefix(path: string): string | null {
+    return [...ancestorPaths(path), path].find((prefix) => nameProblem(basename(prefix)) !== null) ?? null;
+}
+
+/**
+ * A name every device can store, for the user to rename a file or folder to:
+ * like {@link windowsName}, without the suffix, since the user chose it.
+ */
+export function portableName(name: string): string {
+    const cleaned = [...name]
+        .map((char) => (windowsForbids(char) ? '-' : char))
+        .join('')
+        .replace(/[. ]+$/, '');
+    if (cleaned === '') {
+        return 'unnamed';
+    }
+    // Windows reserves `aux` whatever follows the first dot: `aux.md`, `aux.tar.gz`.
+    const [first, ...rest] = cleaned.split('.');
+    return WINDOWS_RESERVED.test(first.trimEnd()) ? [`${first}_`, ...rest].join('.') : cleaned;
+}
+
 /** Whether Windows cannot store a vault path as it is: some name in it would need {@link windowsName}. */
 export function needsWindowsName(path: string): boolean {
     return path.split('/').some((segment) => windowsName(segment) !== null);

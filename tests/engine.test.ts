@@ -30,6 +30,7 @@ async function setup(
         start?: boolean;
         onSettingsAdopted?: (paths: string[]) => void;
         onDevicesChanged?: () => void;
+        onUnportableName?: (path: string) => void;
     } = {},
 ) {
     const vault = options.vault ?? new MemoryVault();
@@ -58,6 +59,7 @@ async function setup(
                 options.onSettingsAdopted?.(paths);
             },
             onDevicesChanged: () => options.onDevicesChanged?.(),
+            onUnportableName: (path) => options.onUnportableName?.(path),
         },
         { configDir: '.obsidian', pluginDir: PLUGIN_DIR, pluginId: 'proton-drive-sync' },
         options.environment,
@@ -1477,6 +1479,54 @@ describe('SyncEngine — deleting a note open in an editor (issue #44)', () => {
         assert.ok(!events.includes('trash'));
         assert.equal(vault.read('note.md'), 'hello, and more typed here');
         assert.equal(drive.text('note.md'), 'hello, and more typed here', 'the edit wins over the deletion');
+    });
+});
+
+describe('SyncEngine — names Windows and Android cannot store', () => {
+    it('uploads such a note, and asks once to rename it', async () => {
+        const vault = new MemoryVault();
+        vault.write('What?.md', 'a question');
+        vault.write('Q&A?/inside.md', 'in an awkward folder');
+        vault.write('plain.md', 'fine');
+        const reported: string[] = [];
+        const { drive, engine, settled } = await setup({
+            vault,
+            environment: { isMobile: false, isMetered: () => false },
+            onUnportableName: (path) => reported.push(path),
+        });
+        await settled();
+        assert.equal(drive.text('What?.md'), 'a question', 'still backed up');
+        assert.deepEqual(reported.sort(), ['Q&A?', 'What?.md']);
+
+        vault.write('What?.md', 'a question, edited');
+        await engine.syncNow();
+        await settled();
+        assert.equal(reported.length, 2, 'not asked again');
+    });
+
+    it('asks about a note renamed to such a name', async () => {
+        const vault = new MemoryVault();
+        vault.write('note.md', 'hello');
+        const reported: string[] = [];
+        const { engine, settled } = await setup({ vault, onUnportableName: (path) => reported.push(path) });
+        await settled();
+        vault.rename('note.md', 'Why?.md');
+        engine.onVaultRename('note.md', 'Why?.md', false);
+        await settled();
+        assert.deepEqual(reported, ['Why?.md']);
+    });
+
+    it('does not ask on Windows, which renames such names on Drive itself', async () => {
+        const drive = new FakeDrive();
+        drive.put('aux.md', 'from a Mac');
+        const reported: string[] = [];
+        const { settled } = await setup({
+            drive,
+            environment: { isMobile: false, isMetered: () => false, windows: true },
+            onUnportableName: (path) => reported.push(path),
+        });
+        await settled();
+        assert.deepEqual(reported, []);
     });
 });
 

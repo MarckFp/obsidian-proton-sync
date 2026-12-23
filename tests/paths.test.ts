@@ -16,7 +16,10 @@ import {
     replacePrefix,
     splitExtension,
     staysInVault,
+    nameProblem,
     needsWindowsName,
+    portableName,
+    unportablePrefix,
     vaultSpelling,
     windowsName,
 } from '../src/sync/paths';
@@ -53,6 +56,36 @@ describe('windowsName', () => {
     it('finds such a name anywhere in a path', () => {
         assert.equal(needsWindowsName('Projects/aux/plan.md'), true);
         assert.equal(needsWindowsName('Projects/plan.md'), false);
+    });
+});
+
+describe('names not every device can store', () => {
+    it('says which characters Windows and Android refuse, a trailing dot or space, or a reserved name', () => {
+        assert.deepEqual(nameProblem('What? Why?.md'), { kind: 'characters', characters: ['?'] });
+        assert.deepEqual(nameProblem('a:b*c.md'), { kind: 'characters', characters: [':', '*'] });
+        assert.deepEqual(nameProblem('note.'), { kind: 'trailing' });
+        assert.deepEqual(nameProblem('aux.md'), { kind: 'reserved' });
+        assert.equal(nameProblem('Plain note.md'), null);
+        assert.equal(nameProblem('Café, déjà vu.md'), null);
+    });
+
+    it('finds the shallowest folder or file that needs another name', () => {
+        assert.equal(unportablePrefix('Ideas/What?.md'), 'Ideas/What?.md');
+        assert.equal(unportablePrefix('Q&A?/What?.md'), 'Q&A?');
+        assert.equal(unportablePrefix('Ideas/plain.md'), null);
+    });
+
+    it('suggests a name every device can store, keeping the extension', () => {
+        assert.equal(portableName('What?.md'), 'What-.md');
+        assert.equal(portableName('Meeting 10:30.md'), 'Meeting 10-30.md');
+        assert.equal(portableName('note.'), 'note');
+        assert.equal(portableName('aux.md'), 'aux_.md');
+        assert.equal(portableName('con.tar.gz'), 'con_.tar.gz');
+        assert.equal(portableName('???'), '---');
+        assert.equal(portableName(' . '), 'unnamed');
+        for (const name of ['What?.md', 'note.', 'aux.md', '<|>.md']) {
+            assert.equal(nameProblem(portableName(name)), null, name);
+        }
     });
 });
 

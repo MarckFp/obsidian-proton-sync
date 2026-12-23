@@ -26,6 +26,7 @@ import {
     parentPath,
     replacePrefix,
     splitExtension,
+    unportablePrefix,
     vaultSpelling,
 } from './paths';
 import { reconcile } from './reconcile';
@@ -199,6 +200,8 @@ export class SyncEngine {
     private readonly mergedIntoEditor = new Map<string, string>();
     /** Paths left alone for being over a size limit, with their size. */
     private readonly tooLarge = new Map<string, number>();
+    /** Names reported through `onUnportableName` this session, so a full sync does not ask again. */
+    private readonly reportedNames = new Set<string>();
     /** What {@link updateSettings} compares against to spot a change of scope. */
     private scopeKey: string;
     /**
@@ -1233,6 +1236,7 @@ export class SyncEngine {
             return;
         }
 
+        this.reportUnportable(path);
         const parentUid = await this.ensureRemoteFolder(parentPath(path));
         let result: { nodeUid: string; revisionUid: string };
         try {
@@ -1748,6 +1752,7 @@ export class SyncEngine {
 
     /** Put a node at the Drive location matching a vault path: same parent folder, same name. */
     private async moveRemoteNode(nodeUid: string, toPath: string): Promise<void> {
+        this.reportUnportable(toPath);
         const drive = this.drive!;
         const parentUid = await this.ensureRemoteFolder(parentPath(toPath));
         const node = await drive.getNode(nodeUid);
@@ -2057,6 +2062,26 @@ export class SyncEngine {
         } catch (error) {
             this.logger.warn(`Could not remove folder "${path}"`, error);
         }
+    }
+
+    /**
+     * Tell the user that a path this device is sending to Drive has a name
+     * that Windows and Android cannot store. It still goes up: Drive keeps it,
+     * and a Windows device renames it there. But an Android one cannot write
+     * it, and fails on every pass, so the user is asked to rename it here,
+     * where it was made.
+     */
+    private reportUnportable(path: string): void {
+        if (this.environment.windows === true || this.filter.isConfigPath(path)) {
+            return;
+        }
+        const prefix = unportablePrefix(path);
+        if (prefix === null || this.reportedNames.has(prefix)) {
+            return;
+        }
+        this.reportedNames.add(prefix);
+        this.logger.warn(`${prefix} has a name Windows and Android cannot store`);
+        this.hooks.onUnportableName?.(prefix);
     }
 
     /** The Drive folder for a vault path, creating it and its parents if needed. */

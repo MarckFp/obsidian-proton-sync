@@ -30,6 +30,7 @@ import { DeviceList, DeviceRegistry, nextRequestAt, type DeviceRequest, type Fol
 import { DriveIO, sharedWithOthers } from './sync/drive';
 import { SyncEngine, type ConflictEvent, type OpenEditor, type SyncPlan, type SyncSummary } from './sync/engine';
 import { errorMessage } from './sync/engine/helpers';
+import { basename, joinPath, parentPath, portableName, splitExtension } from './sync/paths';
 import { SyncState } from './sync/state';
 import { formatLogEntries, Logger, setLogShowsNames } from './util/logger';
 import { compareConflictCopyOf, compareWithConflictCopy, conflictPairsFor, versionComparison } from './ui/compare';
@@ -39,6 +40,7 @@ import { DeviceRemovedModal, DevicesModal } from './ui/devicesModal';
 import { FirstSyncModal } from './ui/firstSyncModal';
 import { PinFormModal, UnlockModal } from './ui/pinModals';
 import { ReloadModal } from './ui/reloadModal';
+import { UnportableNameModal } from './ui/unportableNameModal';
 import { CONFLICT_POLICIES, ProtonDriveSyncSettingsTab } from './ui/settingsTab';
 import { SetupModal } from './ui/setupModal';
 import { ShareModal } from './ui/shareModal';
@@ -63,6 +65,8 @@ const DEVICES_FOLDER_KEY = 'proton-drive-sync-devices-folder';
 
 /** Conflicts found within this long of each other share one notice. */
 const CONFLICT_NOTICE_DELAY_MS = 1500;
+/** Names Windows and Android cannot store, reported within this long of each other, share one dialog. */
+const UNPORTABLE_NAMES_DELAY_MS = 1500;
 
 /** How often the status bar's "synced 5m ago" is brought up to date. */
 const STATUS_REFRESH_MS = 30_000;
@@ -137,6 +141,9 @@ export default class ProtonDriveSyncPlugin extends Plugin {
     private summary!: SyncSummary;
     private pendingConflicts: ConflictEvent[] = [];
     private conflictNoticeTimer: number | null = null;
+    /** Paths waiting for the dialog of {@link onUnportableName}. */
+    private readonly pendingUnportable = new Set<string>();
+    private unportableTimer: number | null = null;
     /** A pending {@link reconnectLater}. */
     private reconnectTimer: number | null = null;
 
@@ -235,6 +242,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                 onConflict: (event) => this.onConflict(event),
                 onSettingsAdopted: (paths) => this.onSettingsAdopted(paths),
                 onDevicesChanged: () => void this.checkDeviceRequests(),
+                onUnportableName: (path) => this.onUnportableName(path),
             },
             { configDir: this.app.vault.configDir, pluginDir: this.pluginDir(), pluginId: this.manifest.id },
             {
@@ -288,6 +296,9 @@ export default class ProtonDriveSyncPlugin extends Plugin {
         }
         if (this.reconnectTimer !== null) {
             window.clearTimeout(this.reconnectTimer);
+        }
+        if (this.unportableTimer !== null) {
+            window.clearTimeout(this.unportableTimer);
         }
         // Obsidian does not wait for unload, so there is nothing to hand the
         // promise to; `stop` cancels timers synchronously before it awaits.
@@ -730,6 +741,55 @@ export default class ProtonDriveSyncPlugin extends Plugin {
      * running on the ones it loaded at startup, with the plugins, themes and
      * snippets that came with them, until it reloads.
      */
+    /**
+     * A note or folder went up under a name Windows and Android cannot
+     * store: offer to rename it. Gathered for a moment, so a sync that finds
+     * many asks once.
+     */
+    private onUnportableName(path: string): void {
+        this.pendingUnportable.add(path);
+        if (this.unportableTimer !== null) {
+            return;
+        }
+        this.unportableTimer = window.setTimeout(() => {
+            this.unportableTimer = null;
+            const paths = [...this.pendingUnportable];
+            this.pendingUnportable.clear();
+            new UnportableNameModal(this.app, paths, (all) => this.renameToPortable(all)).open();
+        }, UNPORTABLE_NAMES_DELAY_MS);
+    }
+
+    /**
+     * Rename each path to a name every device can store, through Obsidian so
+     * the links to it follow. Deepest first, so a file is renamed before the
+     * folder it is in moves away from under its path.
+     */
+    private async renameToPortable(paths: string[]): Promise<void> {
+        const deepestFirst = [...paths].sort((a, b) => b.split('/').length - a.split('/').length);
+        for (const path of deepestFirst) {
+            const item = this.app.vault.getAbstractFileByPath(path);
+            if (!item) {
+                continue;
+            }
+            const target = this.freePath(joinPath(parentPath(path), portableName(basename(path))));
+            await this.app.fileManager.renameFile(item, target);
+        }
+    }
+
+    /** `path`, or the first "name 2.ext", "name 3.ext"… that nothing in the vault has. */
+    private freePath(path: string): string {
+        if (!this.app.vault.getAbstractFileByPath(path)) {
+            return path;
+        }
+        const { stem, extension } = splitExtension(path);
+        for (let n = 2; ; n++) {
+            const candidate = `${stem} ${n}${extension}`;
+            if (!this.app.vault.getAbstractFileByPath(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
     private onSettingsAdopted(paths: string[]): void {
         new ReloadModal(this.app, paths, () => this.reloadApp()).open();
     }
@@ -1276,6 +1336,23 @@ export default class ProtonDriveSyncPlugin extends Plugin {
     }
 
     /**
+     * Close every tab showing a note that is about to be deleted. Each is saved
+     * first and then emptied, which waits for the view to let go of the file,
+     * so no save the editor still had pending can land after the deletion and
+     * bring the note back.
+     */
+    private async closeEditors(path: string): Promise<void> {
+        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+            const view = leaf.view;
+            if (view instanceof MarkdownView && view.file?.path === path) {
+                await view.save();
+                await leaf.setViewState({ type: 'empty' });
+                leaf.detach();
+            }
+        }
+    }
+
+    /**
      * Bring back an earlier version of a note: write it into the note, so the
      * sync uploads it as a new version and every safeguard of an ordinary edit
      * applies. Through the editor when the note is open, so the cursor stays
@@ -1342,23 +1419,6 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                 compare: (path, copyPath) => compareWithConflictCopy(this.app, path, copyPath),
             });
         }, CONFLICT_NOTICE_DELAY_MS);
-    }
-
-    /**
-     * Close every tab showing a note that is about to be deleted. Each is saved
-     * first and then emptied, which waits for the view to let go of the file,
-     * so no save the editor still had pending can land after the deletion and
-     * bring the note back.
-     */
-    private async closeEditors(path: string): Promise<void> {
-        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
-            const view = leaf.view;
-            if (view instanceof MarkdownView && view.file?.path === path) {
-                await view.save();
-                await leaf.setViewState({ type: 'empty' });
-                leaf.detach();
-            }
-        }
     }
 
     /**
