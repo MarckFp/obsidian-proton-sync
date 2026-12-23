@@ -184,3 +184,21 @@ describe('mergeThreeWay — edits to the same line', () => {
         );
     });
 });
+
+describe('mergeThreeWay — insertion just after an overlapping span (issue #40)', () => {
+    it('does not repeat a line inserted where a span both sides edited ends', () => {
+        const base = lines('a', 'b', 'c', 'd');
+        const local = lines('a', 'B', 'C', 'd');
+        const remote = lines('a', 'B', 'c', 'Y', 'd');
+        assert.equal(mergedText(base, local, remote), lines('a', 'B', 'C', 'Y', 'd'));
+        assert.equal(mergedText(base, remote, local), lines('a', 'B', 'C', 'Y', 'd'));
+    });
+
+    it('does not repeat a line inserted where an overlapping span starts', () => {
+        const base = lines('a', 'b', 'c', 'd', 'e', 'f');
+        const local = lines('a', 'I', 'b', 'c', 'D', 'e', 'f');
+        const remote = lines('a', 'B', 'c', 'd', 'e', 'f');
+        const text = mergedText(base, local, remote);
+        assert.equal(text.split('\n').filter((line) => line === 'I').length, 1, text);
+    });
+});

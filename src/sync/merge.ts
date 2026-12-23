@@ -75,6 +75,10 @@ function mergeUnits(
 
     const output: string[] = [];
     let baseCursor = 0;
+    // How far each side has drifted from base by the start of the current
+    // span: the growth of every region already passed.
+    let localShift = 0;
+    let remoteShift = 0;
 
     for (const span of mergeSpans(localRegions, remoteRegions)) {
         // Everything between the previous span and this one is untouched on
@@ -82,19 +86,17 @@ function mergeUnits(
         output.push(...base.slice(baseCursor, span.baseStart));
 
         const baseSlice = base.slice(span.baseStart, span.baseEnd);
-        const localSlice = local.slice(
-            project(localRegions, span.baseStart, 'start'),
-            project(localRegions, span.baseEnd, 'end'),
-        );
-        const remoteSlice = remote.slice(
-            project(remoteRegions, span.baseStart, 'start'),
-            project(remoteRegions, span.baseEnd, 'end'),
-        );
+        const localGrowth = growth(span.local);
+        const remoteGrowth = growth(span.remote);
+        const localSlice = local.slice(span.baseStart + localShift, span.baseEnd + localShift + localGrowth);
+        const remoteSlice = remote.slice(span.baseStart + remoteShift, span.baseEnd + remoteShift + remoteGrowth);
+        localShift += localGrowth;
+        remoteShift += remoteGrowth;
 
-        if (!span.touchedByLocal) {
-            output.push(...remoteSlice);
-        } else if (!span.touchedByRemote) {
+        if (span.remote.length === 0) {
             output.push(...localSlice);
+        } else if (span.local.length === 0) {
+            output.push(...remoteSlice);
         } else if (sameLines(localSlice, remoteSlice)) {
             output.push(...localSlice);
         } else if (sameLines(localSlice, baseSlice)) {
@@ -116,11 +118,23 @@ function mergeUnits(
     return { units: output };
 }
 
-type Span = { baseStart: number; baseEnd: number; touchedByLocal: boolean; touchedByRemote: boolean };
+/** A span over the base, with the regions each side contributed to it. */
+type Span = { baseStart: number; baseEnd: number; local: Region[]; remote: Region[] };
+
+/** How many units a side's regions added (or, negative, removed). */
+function growth(regions: Region[]): number {
+    let total = 0;
+    for (const region of regions) {
+        total += region.otherEnd - region.otherStart - (region.baseEnd - region.baseStart);
+    }
+    return total;
+}
 
 /**
  * Collapse both sides' change regions into a single ordered set of spans over
- * the base, recording which sides touched each.
+ * the base, recording which regions of each side fell into each. Every region
+ * lands in exactly one span, which is what lets the caller slice each side by
+ * a running shift instead of re-deriving boundaries from base indices.
  *
  * Regions that merely touch — one ending exactly where the other begins — stay
  * separate, because base order already says which comes first. The one case
@@ -139,15 +153,14 @@ function mergeSpans(localRegions: Region[], remoteRegions: Region[]): Span[] {
         const current = spans[spans.length - 1];
         if (current && overlaps(region, current)) {
             current.baseEnd = Math.max(current.baseEnd, region.baseEnd);
-            current.touchedByLocal ||= fromLocal;
-            current.touchedByRemote ||= !fromLocal;
+            (fromLocal ? current.local : current.remote).push(region);
             continue;
         }
         spans.push({
             baseStart: region.baseStart,
             baseEnd: region.baseEnd,
-            touchedByLocal: fromLocal,
-            touchedByRemote: !fromLocal,
+            local: fromLocal ? [region] : [],
+            remote: fromLocal ? [] : [region],
         });
     }
     return spans;
@@ -161,32 +174,6 @@ function overlaps(region: Region, span: Span): boolean {
     return region.baseStart === region.baseEnd && span.baseStart === span.baseEnd
         ? region.baseStart === span.baseStart
         : false;
-}
-
-/**
- * Translate a base line index into the corresponding index on one side, by
- * accumulating how much every earlier change region grew or shrank it.
- *
- * The edge matters for insertions, which occupy no base lines: a region
- * inserted exactly at `baseIndex` sits after a span that starts there and
- * before the end of a span that finishes there. Getting this wrong silently
- * drops appended text, since the projected slice collapses to nothing.
- *
- * Span boundaries never fall strictly inside a region, because `mergeSpans`
- * merges anything that overlaps or touches.
- */
-function project(regions: Region[], baseIndex: number, edge: 'start' | 'end'): number {
-    let shift = 0;
-    for (const region of regions) {
-        if (region.baseEnd > baseIndex) {
-            break;
-        }
-        if (edge === 'start' && region.baseStart === baseIndex) {
-            continue;
-        }
-        shift += region.otherEnd - region.otherStart - (region.baseEnd - region.baseStart);
-    }
-    return baseIndex + shift;
 }
 
 /**
@@ -250,7 +237,12 @@ function diffRegions(base: string[], other: string[]): Region[] | null {
 /** Matched index pairs, ascending. Standard quadratic LCS, bounded by the caller. */
 export function longestCommonSubsequence(a: string[], b: string[]): [number, number][] {
     const width = b.length + 1;
-    const lengths = new Uint32Array((a.length + 1) * width);
+    // A length never exceeds the shorter side, which callers bound by
+    // MAX_DIFF_LINES; 16 bits halve the table, 100 MB to 50 MB at the bound.
+    const lengths =
+        Math.min(a.length, b.length) < 0xffff
+            ? new Uint16Array((a.length + 1) * width)
+            : new Uint32Array((a.length + 1) * width);
 
     for (let i = a.length - 1; i >= 0; i--) {
         for (let j = b.length - 1; j >= 0; j--) {
