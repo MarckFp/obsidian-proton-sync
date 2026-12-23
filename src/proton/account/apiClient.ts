@@ -121,7 +121,11 @@ export class ApiClient {
 
         if (!response.ok) {
             this.options.logger.error('Failed to refresh session', response);
-            if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+            // LOCAL CHANGE (not upstream): upstream signs out on any 4xx but
+            // 429, which also ends the session over a timeout (408), a lock
+            // (423) or anything else that says nothing about the token. Only
+            // the answers Proton gives a refused refresh token sign out.
+            if (SESSION_ENDED_STATUSES.has(response.status)) {
                 await this.options.credentials.signOut();
             }
             return false;
@@ -143,6 +147,9 @@ export class ApiClient {
         return true;
     }
 }
+
+/** LOCAL ADDITION: refresh answers that mean the session is over (invalid or expired refresh token). */
+const SESSION_ENDED_STATUSES = new Set([400, 401, 422]);
 
 function getAccessTokenFromHeaders(headers: HeadersInit | undefined): string | undefined {
     if (!headers) {

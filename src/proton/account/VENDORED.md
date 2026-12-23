@@ -38,7 +38,9 @@ Vendored from commit `6cbf2f442079ded7fadf93dc59494e71e04f19bb` (2026-09-15).
   request instead of rebuilding a client on every `sessionInfoChanged`, and a
   request rejected with 401 is repeated at most once after a refresh. The
   refresh logic itself (`refreshSessionIfPossible`, `performTokenRefresh`) is
-  upstream's. Marked `LOCAL ADDITION` / `LOCAL CHANGE` in the file.
+  upstream's, except that a refused refresh signs out only on 400, 401 or
+  422 rather than on any 4xx but 429. Marked `LOCAL ADDITION` /
+  `LOCAL CHANGE` in the file.
 
 - `authWeb.ts` decrypts the sign-in fork payload with WebCrypto instead of
   `node:crypto`, so sign-in works on Obsidian mobile, where there is no Node.

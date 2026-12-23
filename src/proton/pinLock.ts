@@ -100,7 +100,17 @@ export class PinProtectedSlot implements SecretSlot {
             await this.inner.write(null);
             return;
         }
-        await this.inner.write(this.unlocked ? JSON.stringify(await encrypt(value, this.unlocked)) : value);
+        if (this.unlocked) {
+            await this.inner.write(JSON.stringify(await encrypt(value, this.unlocked)));
+            return;
+        }
+        // Locked, but something still saves: a token refresh that finished
+        // after the lock, say. Writing it as is would replace the encrypted
+        // session with one anybody can read, so refuse instead.
+        if ((await this.protection()) === 'pin') {
+            throw new LockedError();
+        }
+        await this.inner.write(value);
     }
 
     /** Try a PIN. On success the session can be read for the rest of this run. */

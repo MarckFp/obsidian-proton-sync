@@ -128,6 +128,7 @@ export class ProtonSession {
             fetch: obsidianFetch,
         });
 
+        this.credentials.resetListeners();
         const account = await initAccount({
             authClientId: AUTH_CLIENT_ID,
             apiClient: this.apiClient,
@@ -199,8 +200,16 @@ export class ProtonSession {
                 onApproved?.();
                 // The session is saved by now: from here a failure to reach
                 // Proton delays the setup, it does not undo the sign-in.
-                await this.buildClient(initCryptoOnce());
-                return this.ensureAccountEmail({ patient: true });
+                // Nor does any other failure in finishing the setup: the
+                // sign-in modal would say it failed, and a second attempt
+                // would make a second session, while this one is saved.
+                try {
+                    await this.buildClient(initCryptoOnce());
+                    return await this.ensureAccountEmail({ patient: true });
+                } catch (error) {
+                    this.logger.warn('Signed in, but could not finish setting up yet', error);
+                    return undefined;
+                }
             });
 
         // A failure before the URL is known - the fork request itself being

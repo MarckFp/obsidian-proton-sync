@@ -62,6 +62,15 @@ export class Credentials implements SessionCredentials {
         this.listeners.add(callback);
     }
 
+    /**
+     * Forget every listener, before a new account client subscribes. Each
+     * connection builds a fresh one, and the old ones, with the keys they
+     * cache, would otherwise stay reachable from here for the whole run.
+     */
+    resetListeners(): void {
+        this.listeners.clear();
+    }
+
     isLoggedIn(): boolean {
         return this.session !== null && Boolean(this.session.uid) && Boolean(this.session.userKeyPassword);
     }
@@ -153,6 +162,9 @@ export class Credentials implements SessionCredentials {
     /** Drop the session from memory, leaving it stored; for locking with the PIN. */
     unload(): void {
         this.session = null;
+        // Listeners drop what they cached for the session, address keys
+        // included, so none of it outlives the lock.
+        this.emitChanged();
     }
 
     async signOut(): Promise<void> {

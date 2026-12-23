@@ -121,6 +121,23 @@ describe('Credentials', () => {
         assert.equal(slot.value, null);
         assert.equal(notified, true);
     });
+
+    it('tells listeners to drop cached keys on lock, and lets a new connection start clean (issue #40)', async () => {
+        const slot = memorySlot(SESSION);
+        const { adapter } = memoryAdapter();
+        const credentials = new Credentials(slot, { adapter, path: LEGACY, decrypt: () => null }, SILENT);
+        await credentials.load();
+
+        let calls = 0;
+        credentials.on('sessionInfoChanged', () => calls++);
+        credentials.unload();
+        assert.equal(calls, 1);
+        assert.equal(slot.value, SESSION, 'still stored');
+
+        credentials.resetListeners();
+        credentials.unload();
+        assert.equal(calls, 1);
+    });
 });
 
 describe('ObsidianSecretSlot', () => {

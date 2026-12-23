@@ -210,6 +210,28 @@ describe('ApiClient session refresh', () => {
         await assert.rejects(api.authenticatedRequest.get(`${api.baseUrlWithProtocol}/core/v4/users`).json(), HTTPError);
         assert.equal(credentials.signedOut, true);
     });
+
+    it('keeps the session when a refresh fails for another reason (issue #40)', async () => {
+        for (const status of [403, 404, 408, 423]) {
+            const credentials = new FakeCredentials();
+            const transport = scriptedFetch((request) =>
+                request.url.endsWith('/auth/v4/refresh') ? json({}, status) : json({}, 401),
+            );
+            const api = new ApiClient({
+                baseUrl: 'drive-api.proton.me',
+                appVersion: 'test',
+                credentials,
+                logger: new Logger('error'),
+                fetch: transport.fetch,
+            });
+
+            const response = await api.authenticatedRequest(`${api.baseUrlWithProtocol}/core/v4/users`, {
+                throwHttpErrors: false,
+            });
+            assert.equal(response.status, 401, String(status));
+            assert.equal(credentials.signedOut, false, String(status));
+        }
+    });
 });
 
 describe('revokeSession', () => {

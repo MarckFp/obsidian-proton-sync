@@ -146,6 +146,18 @@ describe('remembering an unlock across restarts', () => {
         assert.equal(inner.value, stored);
     });
 
+    it('refuses to save a session in the clear over a locked one (issue #40)', async () => {
+        const inner = memory(SESSION);
+        const slot = protect(inner);
+        await slot.setPin('482915');
+        const stored = inner.value;
+        slot.lock();
+        // A token refresh that lands after the lock.
+        await assert.rejects(slot.write('{"uid":"u","accessToken":"late"}'), LockedError);
+        assert.equal(inner.value, stored);
+        assert.equal(await slot.protection(), 'pin');
+    });
+
     it('hands back a remembered key until it expires, then deletes it', async () => {
         const clock = { now: 1000 };
         const store = memory();
