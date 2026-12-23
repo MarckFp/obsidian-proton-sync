@@ -281,6 +281,19 @@ describe('SyncState — event cursors', () => {
     });
 });
 
+describe('SyncState — a clock put back (issue #40)', () => {
+    it('treats a retry set under a clock far ahead as due, not days away', async () => {
+        const { state } = await loadedState();
+        const now = Date.now();
+        state.retry('waiting.md', {}, now);
+        state.retry('waiting.md', {}, now); // second failure: a short backoff
+        state.retry('skewed.md', {}, now + 3 * 24 * 60 * 60_000);
+        state.retry('skewed.md', {}, now + 3 * 24 * 60 * 60_000);
+
+        assert.deepEqual(state.dueRetries(now), ['skewed.md']);
+    });
+});
+
 describe('SyncState — reset', () => {
     it('drops records, conflicts and cursors together', async () => {
         const { state } = await loadedState();

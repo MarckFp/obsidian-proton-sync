@@ -29,7 +29,14 @@ import { DEFAULT_SETTINGS, type PluginSettings } from './settings';
 import { FolderPickerModal, type ChosenFolder } from './ui/folderPickerModal';
 import { DeviceList, DeviceRegistry, nextRequestAt, type DeviceRequest, type FolderMemory } from './sync/devices';
 import { DriveIO, sharedWithOthers } from './sync/drive';
-import { SyncEngine, type ConflictEvent, type OpenEditor, type SyncPlan, type SyncSummary } from './sync/engine';
+import {
+    SyncEngine,
+    type ConflictEvent,
+    type OpenEditor,
+    type PlannedDeletions,
+    type SyncPlan,
+    type SyncSummary,
+} from './sync/engine';
 import { errorMessage } from './sync/engine/helpers';
 import { basename, joinPath, parentPath, portableName, splitExtension } from './sync/paths';
 import { SyncState } from './sync/state';
@@ -41,6 +48,7 @@ import { DeviceRemovedModal, DevicesModal } from './ui/devicesModal';
 import { FirstSyncModal } from './ui/firstSyncModal';
 import { PinFormModal, UnlockModal } from './ui/pinModals';
 import { ReloadModal } from './ui/reloadModal';
+import { MassDeletionModal } from './ui/massDeletionModal';
 import { UnportableNameModal } from './ui/unportableNameModal';
 import { CONFLICT_POLICIES, ProtonDriveSyncSettingsTab } from './ui/settingsTab';
 import { SetupModal } from './ui/setupModal';
@@ -99,6 +107,11 @@ type NetworkConnection = {
     addEventListener(type: 'change', listener: () => void): void;
     removeEventListener(type: 'change', listener: () => void): void;
 };
+
+/** A stored "handled up to" mark, or 0 for anything else: one past the safe integers would mark every request handled. */
+function safeCount(value: number): number {
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
 
 function networkConnection(): NetworkConnection | undefined {
     return (navigator as Navigator & { connection?: NetworkConnection }).connection;
@@ -170,7 +183,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                     },
                     pollSeconds: () => runtime.engine.pollSeconds(),
                     sharedBy: () => this.settings.remoteFolderSharedBy,
-                    openFile: (path) => void this.app.workspace.openLinkText(path, '', false),
+                    openFile: (path) => this.openVaultFile(path),
                     syncNow: () => void this.syncNowOrSetUp(),
                     togglePause: () => void this.setPaused(!this.settings.paused),
                     showConflicts: () => new ConflictsModal(this.app, this).open(),
@@ -235,6 +248,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                 onSettingsAdopted: (paths) => this.onSettingsAdopted(paths),
                 onDevicesChanged: () => void this.checkDeviceRequests(),
                 onUnportableName: (path) => this.onUnportableName(path),
+                confirmDeletions: (deletions) => this.confirmDeletions(deletions),
             },
             { configDir: this.app.vault.configDir, pluginDir: this.pluginDir(), pluginId: this.manifest.id },
             {
@@ -255,7 +269,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                     pluginVersion: this.manifest.version,
                     account: runtime.session.accountEmail ?? null,
                 }),
-                handled: () => Number(this.app.loadLocalStorage(HANDLED_REQUEST_KEY)) || 0,
+                handled: () => safeCount(Number(this.app.loadLocalStorage(HANDLED_REQUEST_KEY))),
                 setHandled: (at) => this.app.saveLocalStorage(HANDLED_REQUEST_KEY, at),
             },
             runtime.logger.getLogger('devices'),
@@ -297,6 +311,27 @@ export default class ProtonDriveSyncPlugin extends Plugin {
         void runtime.engine.stop();
         runtime.devices.open(null);
         void this.rememberUnlock();
+        // Buttons added to note headers belong to the views, not to the
+        // plugin, and would outlive it: a reload would add a second set.
+        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+            if (leaf.view instanceof MarkdownView) {
+                this.noteActions.get(leaf.view)?.remove();
+            }
+        }
+    }
+
+    /**
+     * Open a vault file by its path. Not through link text, which creates a
+     * note that does not exist (one whose deletion is still waiting to sync,
+     * say) and reads a `#` or `^` in the name as a heading or block.
+     */
+    private openVaultFile(path: string): void {
+        const file = this.app.vault.getFileByPath(path);
+        if (!file) {
+            this.notify(`"${path}" is not in the vault right now.`);
+            return;
+        }
+        void this.app.workspace.getLeaf(false).openFile(file);
     }
 
     openSetup(): void {
@@ -733,6 +768,20 @@ export default class ProtonDriveSyncPlugin extends Plugin {
      * running on the ones it loaded at startup, with the plugins, themes and
      * snippets that came with them, until it reloads.
      */
+    /**
+     * A sync is about to delete a large share of the synced files: ask, and
+     * pause syncing unless the user goes ahead.
+     */
+    private async confirmDeletions(deletions: PlannedDeletions): Promise<boolean> {
+        const goAhead = await new Promise<boolean>((resolve) => {
+            new MassDeletionModal(this.app, deletions, resolve).open();
+        });
+        if (!goAhead) {
+            await this.setPaused(true);
+        }
+        return goAhead;
+    }
+
     /**
      * A note or folder went up under a name Windows and Android cannot
      * store: offer to rename it. Gathered for a moment, so a sync that finds

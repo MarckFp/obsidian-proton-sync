@@ -356,7 +356,11 @@ export class SyncState {
 
     /** Paths whose wait has passed. */
     dueRetries(now = Date.now()): string[] {
-        return [...this.retries].filter(([, retry]) => retry.after <= now).map(([path]) => path);
+        // Further off than any backoff can be: set under a clock that has
+        // since been put back. Due now rather than in however many days.
+        return [...this.retries]
+            .filter(([, retry]) => retry.after <= now || retry.after - now > RETRY_MAX_MS)
+            .map(([path]) => path);
     }
 
     /** All queued retries, due or not. */

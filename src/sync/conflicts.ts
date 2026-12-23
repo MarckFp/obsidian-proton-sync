@@ -160,7 +160,7 @@ export class ConflictResolver {
             remoteText = decodeUtf8(remoteBytes);
             localText = await context.readLocalText();
         } catch (error) {
-            this.logger.info(`Could not fetch the common ancestor of "${path}" to merge it`, error);
+            this.logger.info(`Could not read the versions of "${path}" to merge it`, error);
             return null;
         }
 
@@ -200,6 +200,11 @@ function isMergeable(path: string, local: LocalState | undefined, remote: Remote
     return isTextPath(path) && (local?.size ?? 0) <= MAX_MERGE_BYTES && (remote.size ?? 0) <= MAX_MERGE_BYTES;
 }
 
+/**
+ * Strict, so a file in another encoding (an old Windows `.txt` or `.csv`, say)
+ * throws instead of decoding with every accented letter replaced by U+FFFD,
+ * which a merge would then write back. The caller keeps both versions instead.
+ */
 function decodeUtf8(data: ArrayBuffer): string {
-    return new TextDecoder('utf-8', { fatal: false }).decode(data);
+    return new TextDecoder('utf-8', { fatal: true }).decode(data);
 }

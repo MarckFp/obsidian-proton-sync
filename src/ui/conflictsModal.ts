@@ -154,11 +154,12 @@ export class ConflictsModal extends Modal {
         const setting = new Setting(container).setName(record.path).setDesc(description);
         setting.settingEl.addClass('proton-drive-sync-history-entry');
 
-        if (vault.getFileByPath(record.path)) {
+        const file = vault.getFileByPath(record.path);
+        if (file) {
             setting.addButton((button) =>
                 button.setButtonText('Open').onClick(() => {
                     this.close();
-                    void workspace.openLinkText(record.path, '', false);
+                    void workspace.getLeaf(false).openFile(file);
                 }),
             );
         }

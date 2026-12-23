@@ -279,6 +279,15 @@ describe('DeviceList', () => {
         assert.equal(await list.pendingRequest(), null);
     });
 
+    it('ignores a request whose time is not a usable number (issue #40)', async () => {
+        const drive = new FakeDrive();
+        await registryOn(drive).ask('me', request('paused', 1e308));
+        const { list, handled } = deviceList(drive);
+
+        assert.equal(await list.pendingRequest(), null);
+        assert.equal(handled(), 0);
+    });
+
     it('syncs on as usual when the list cannot be read', async () => {
         const drive = new FakeDrive();
         await registryOn(drive).ask('me', request('removed', 100));

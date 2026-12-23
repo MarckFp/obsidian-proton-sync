@@ -43,6 +43,8 @@ export class FolderPickerModal extends Modal {
     private stack: Level[] = [];
     private entries: Entry[] = [];
     private loading = false;
+    /** A folder is being created; see {@link createAndChoose}. */
+    private creating = false;
     /** The last listing failed, so an empty list says nothing about the folder. */
     private failed = false;
     private myFiles: NodeEntity | null = null;
@@ -297,14 +299,19 @@ export class FolderPickerModal extends Modal {
             new Notice('Give the folder a name first.');
             return;
         }
-        if (current?.kind !== 'folder') {
+        if (current?.kind !== 'folder' || this.creating) {
+            // A second press, or Enter and a click, while the first is on
+            // its way: Drive would refuse the same name, or make two.
             return;
         }
+        this.creating = true;
         try {
             const folder = await this.client.createFolder(current.uid, trimmed);
             await this.choose(folder.uid, `${this.currentPath} / ${trimmed}`);
         } catch (error) {
             new Notice(`Could not create that folder: ${message(error)}`);
+        } finally {
+            this.creating = false;
         }
     }
 }

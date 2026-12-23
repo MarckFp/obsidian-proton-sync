@@ -615,10 +615,18 @@ function parseRecord(value: unknown): DeviceRecord | null {
 }
 
 function parseRequest(value: unknown): DeviceRequest | null {
-    if (!isObject(value) || typeof value.at !== 'number' || !STATES.includes(value.state as DeviceState)) {
+    // A safe integer: `at` becomes the "handled up to" mark, and a value such
+    // as 1e308, where adding one changes nothing, would mark every later
+    // request as handled already.
+    if (
+        !isObject(value) ||
+        !Number.isSafeInteger(value.at) ||
+        (value.at as number) <= 0 ||
+        !STATES.includes(value.state as DeviceState)
+    ) {
         return null;
     }
-    return { state: value.state as DeviceState, at: value.at, by: text(value.by), byName: text(value.byName) };
+    return { state: value.state as DeviceState, at: value.at as number, by: text(value.by), byName: text(value.byName) };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -40,11 +40,14 @@ export function showConflictNotice(app: App, events: ConflictEvent[], actions: C
         for (const event of events.slice(0, MAX_LISTED)) {
             const item = list.createEl('li');
             // Only notes the vault indexes can be opened; config files cannot.
-            if (app.vault.getFileByPath(event.path)) {
+            const file = app.vault.getFileByPath(event.path);
+            if (file) {
                 const link = item.createEl('a', { text: event.path, href: '#' });
                 link.addEventListener('click', (click) => {
                     click.preventDefault();
-                    void app.workspace.openLinkText(event.path, '', false);
+                    // Opened as a file, not as link text: a `#` or `^` in the
+                    // name would otherwise read as a heading or block.
+                    void app.workspace.getLeaf(false).openFile(file);
                 });
             } else {
                 item.createSpan({ text: event.path });

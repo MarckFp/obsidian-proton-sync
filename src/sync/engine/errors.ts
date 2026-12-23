@@ -36,3 +36,23 @@ export class RemoteChangedError extends Error {
         this.name = 'RemoteChangedError';
     }
 }
+
+/**
+ * The engine was stopped while a pass ran: on unload, sign-out or lock. The
+ * pass ends at its next step instead of carrying on with a session, and a
+ * state, that a new start may already have replaced.
+ */
+export class SyncStoppedError extends Error {
+    constructor(message = 'Sync stopped') {
+        super(message);
+        this.name = 'SyncStoppedError';
+    }
+}
+
+/** The user chose not to go ahead with a pass that deletes many files; syncing is paused. */
+export class DeletionsHeldError extends SyncStoppedError {
+    constructor() {
+        super('Held a sync that would have deleted many files; syncing is paused');
+        this.name = 'DeletionsHeldError';
+    }
+}

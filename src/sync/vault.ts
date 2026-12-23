@@ -19,6 +19,9 @@ export const LARGE_FILE_BYTES = 32 * 1024 * 1024;
 /** Read size when streaming. Matches Drive's block size, so each read feeds one block. */
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
+/** A file modified this recently is hashed even when size and time match; see {@link VaultIO.getState}. */
+const RACY_WINDOW_MS = 3000;
+
 /** How long a path stays marked as ours after we touch it; see {@link VaultIO.selfWrites}. */
 const SELF_WRITE_HOLD_MS = 2000;
 
@@ -271,7 +274,16 @@ export class VaultIO {
             return undefined;
         }
 
-        if (knownBase && knownBase.size === stat.size && knownBase.localMtime === stat.mtime) {
+        // Size and time are trusted to stand for the content, except for a
+        // file modified a moment ago: on a disk that keeps times to the
+        // second or two (FAT), a second edit of the same length within that
+        // window keeps both. Git calls these "racily clean" and hashes them.
+        if (
+            knownBase &&
+            knownBase.size === stat.size &&
+            knownBase.localMtime === stat.mtime &&
+            Date.now() - stat.mtime > RACY_WINDOW_MS
+        ) {
             return { hash: knownBase.hash, size: stat.size, mtime: stat.mtime };
         }
 

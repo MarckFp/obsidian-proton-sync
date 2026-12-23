@@ -33,7 +33,13 @@ import { reconcile } from './reconcile';
 import type { SyncState } from './state';
 import type { ConflictPolicy, ConflictReason, LocalState, RemoteState, SyncAction } from './types';
 import { LARGE_FILE_BYTES, VaultIO } from './vault';
-import { EditorBusyError, LocalChangedError, RemoteChangedError } from './engine/errors';
+import {
+    DeletionsHeldError,
+    EditorBusyError,
+    LocalChangedError,
+    RemoteChangedError,
+    SyncStoppedError,
+} from './engine/errors';
 import { CaseClashes } from './engine/caseClashes';
 import { followLocalRenames, type LocalRenameHost } from './engine/localRenames';
 import { planFirstSync } from './engine/planning';
@@ -127,6 +133,16 @@ const STARTUP_WALK_AFTER_MS = 2 * FULL_SYNC_INTERVAL_MS;
 
 /** How many times a path is decided again when its file changes under a transfer, before it waits for the next pass. */
 const MAX_REDECIDE = 3;
+
+/**
+ * A pass that would delete at least this many recorded files, and at least
+ * {@link MASS_DELETION_SHARE} of them, on either side, asks first. A vault
+ * folder that did not mount, or a Drive folder emptied by mistake, looks to
+ * the sync exactly like the user deleting everything; one question costs
+ * little next to deleting a whole vault from every device.
+ */
+const MASS_DELETION_MIN = 20;
+const MASS_DELETION_SHARE = 0.3;
 
 /** Transferred first, so a first sync is usable long before the attachments arrive. */
 const NOTE_EXTENSIONS = new Set(['.md', '.canvas', '.base', '.txt']);
@@ -414,6 +430,11 @@ export class SyncEngine {
     }
 
     async start(client: ProtonDriveClient, rootUid: string): Promise<void> {
+        if (this.running) {
+            // Started again without a stop, by two connections racing: end
+            // the first run, its timers and its pass, before this one begins.
+            await this.stop();
+        }
         this.drive = new DriveIO(client, this.logger.getLogger('drive'));
         this.resolver = this.createResolver(this.drive, this.settings.conflictPolicy);
         this.rootUid = rootUid;
@@ -458,8 +479,9 @@ export class SyncEngine {
         this.pendingFolderDeletes.clear();
         this.plannedLocal.clear();
         this.deferredFullSync = false;
+        // Kept, aborted, rather than dropped: a pass still running reads the
+        // signal for each new transfer, and a missing one would let them run.
         this.abortController?.abort();
-        this.abortController = null;
         await this.queue.catch(() => undefined);
         await this.state.flush();
     }
@@ -504,10 +526,13 @@ export class SyncEngine {
     }
 
     /** Queue a full reconciliation of both sides. */
-    async syncNow(): Promise<void> {
-        return this.enqueue(async () => {
-            await this.fullSync();
+    /** Run a full sync now. True when it ran to the end. */
+    async syncNow(): Promise<boolean> {
+        let finished = false;
+        await this.enqueue(async () => {
+            finished = await this.fullSync();
         });
+        return finished;
     }
 
     /** Re-examine one path now. */
@@ -681,6 +706,15 @@ export class SyncEngine {
             // or it reads as one file deleted and an unrelated one created.
             await this.followRemoteMoves(tree);
             const { skip, goneFolders } = await this.verifyMissingNodes(tree);
+            // Listed, but with no version that can be read, so left out of
+            // `tree.files`: a recorded file there is not deleted, just not
+            // readable yet. See `found` in lookupRemote.
+            for (const path of tree.nodePaths.values()) {
+                if (!tree.files.has(path) && !tree.folders.has(path) && this.state.get(path)?.type === 'file') {
+                    this.logger.info(`Leaving "${path}" alone: Drive has it, but no version of it that can be read`);
+                    skip.add(path);
+                }
+            }
 
             const local = await this.vault.list((path) => !this.filter.isExcluded(path));
             await this.vault.removeLegacyPartialDownloads(local.files);
@@ -690,6 +724,7 @@ export class SyncEngine {
             // locked, closed too soon, or made outside Obsidian altogether.
             await followLocalRenames(this.renameHost(), local.files, tree);
 
+            const localFiles = new Set(local.files);
             const paths = new Set<string>();
             for (const path of local.files) {
                 if (!this.filter.isExcludedWithAncestors(path)) {
@@ -720,14 +755,15 @@ export class SyncEngine {
                 // state is saved first, so a reload loses none of it; the
                 // notes then continue, or resume after the reload.
                 const settingsPaths = new Set([...paths].filter((path) => this.filter.isConfigPath(path)));
-                failed.push(...(await this.reconcileAll(settingsPaths, tree.files, skip)));
+                failed.push(...(await this.reconcileAll(settingsPaths, tree.files, skip, localFiles)));
                 await this.state.flush();
                 this.announceAdoptedSettings();
                 for (const path of settingsPaths) {
                     paths.delete(path);
                 }
             }
-            failed.push(...(await this.reconcileAll(paths, tree.files, skip)));
+            failed.push(...(await this.reconcileAll(paths, tree.files, skip, localFiles)));
+            this.throwIfStopped();
             await this.cleanUpDeletedFolders(goneFolders, locallyDeletedFolders);
             this.plannedLocal.clear();
 
@@ -755,6 +791,11 @@ export class SyncEngine {
             this.setStatus('idle');
             return true;
         } catch (error) {
+            if (error instanceof SyncStoppedError) {
+                this.logger.info(error instanceof DeletionsHeldError ? error.message : 'Full sync stopped before it finished');
+                this.setStatus(this.paused ? 'paused' : 'idle');
+                return false;
+            }
             this.reportFailure('Full sync failed', error);
             return false;
         } finally {
@@ -790,7 +831,10 @@ export class SyncEngine {
             !this.settings.autoSync ||
             this.networkHeld() ||
             lastFull === null ||
-            Date.now() - lastFull > STARTUP_WALK_AFTER_MS
+            Date.now() - lastFull > STARTUP_WALK_AFTER_MS ||
+            // In the future: the clock was wrong then, or is now. Either way
+            // the gap says nothing, and a walk is the safe answer.
+            lastFull > Date.now()
         ) {
             await this.fullSync();
             return;
@@ -921,6 +965,16 @@ export class SyncEngine {
             this.lastError = null;
             this.setStatus('idle');
         } catch (error) {
+            if (error instanceof SyncStoppedError) {
+                for (const path of paths) {
+                    this.state.retry(path, { backoff: false });
+                }
+                if (error instanceof DeletionsHeldError) {
+                    this.logger.info(error.message);
+                    this.setStatus('paused');
+                }
+                return;
+            }
             for (const path of paths) {
                 this.state.retry(path);
                 this.failureReasons.set(path, errorMessage(error));
@@ -943,6 +997,8 @@ export class SyncEngine {
         paths: Set<string>,
         remoteStates: Map<string, RemoteState | undefined>,
         skip: Set<string> = new Set(),
+        /** The vault's files, when the caller has just listed them. */
+        localFiles?: Set<string>,
     ): Promise<string[]> {
         const ordered = [...paths]
             .filter((path) => !skip.has(path) && !this.caseCollisions.has(path))
@@ -950,6 +1006,7 @@ export class SyncEngine {
         for (const path of skip) {
             this.logger.debug(`Leaving "${path}" alone: could not confirm its state on Drive`);
         }
+        await this.confirmDeletions(ordered, remoteStates, localFiles);
 
         const transfers = new Limiter(() => this.pace.current());
         const limit = this.sizeLimitBytes();
@@ -1057,6 +1114,9 @@ export class SyncEngine {
         const failed: string[] = [];
         try {
             await runPooled(work, SCAN_CONCURRENCY, (error, index) => {
+                if (error instanceof SyncStoppedError) {
+                    return;
+                }
                 this.logger.error(`Failed to sync "${ordered[index]}"`, error);
                 this.lastError = errorMessage(error);
                 this.failureReasons.set(ordered[index], errorMessage(error));
@@ -1065,7 +1125,58 @@ export class SyncEngine {
         } finally {
             this.progress.end();
         }
+        this.throwIfStopped();
         return failed;
+    }
+
+    /**
+     * Ask before a pass that deletes a large share of the synced files; see
+     * {@link MASS_DELETION_MIN}. Counted from the records, before anything is
+     * decided: a recorded file missing on one side and present on the other
+     * is what a deletion looks like, though a local edit may still turn one
+     * into a conflict. Throws {@link DeletionsHeldError} when the user holds.
+     */
+    private async confirmDeletions(
+        ordered: string[],
+        remoteStates: Map<string, RemoteState | undefined>,
+        localFiles: Set<string> | undefined,
+    ): Promise<void> {
+        const confirm = this.hooks.confirmDeletions;
+        if (!confirm) {
+            return;
+        }
+        const recordedPaths = ordered.filter((path) => this.state.get(path)?.type === 'file');
+        if (recordedPaths.length < MASS_DELETION_MIN) {
+            return;
+        }
+        let inVault = 0;
+        let onDrive = 0;
+        for (const path of recordedPaths) {
+            const local = localFiles ? localFiles.has(path) : await this.vault.exists(path);
+            const remote = remoteStates.get(path) !== undefined;
+            if (local && !remote) {
+                inVault++;
+            } else if (!local && remote) {
+                onDrive++;
+            }
+        }
+        const recorded = this.state.entries().filter((record) => record.type === 'file').length;
+        const threshold = Math.max(MASS_DELETION_MIN, recorded * MASS_DELETION_SHARE);
+        if (inVault < threshold && onDrive < threshold) {
+            return;
+        }
+        this.logger.warn(`This sync would delete ${inVault} file(s) here and ${onDrive} on Drive, of ${recorded}; asking first`);
+        if (!(await confirm({ inVault, onDrive, recorded }))) {
+            throw new DeletionsHeldError();
+        }
+        this.throwIfStopped();
+    }
+
+    /** End the pass here if the engine was stopped while it ran. */
+    private throwIfStopped(): void {
+        if (!this.running) {
+            throw new SyncStoppedError();
+        }
     }
 
     /** What to do with one path, or null when it is to be left alone this pass. */
@@ -1133,6 +1244,7 @@ export class SyncEngine {
         local: LocalState | undefined,
         remote: RemoteState | undefined,
     ): Promise<void> {
+        this.throwIfStopped();
         switch (action.type) {
             case 'noop':
                 return;
@@ -1966,7 +2078,7 @@ export class SyncEngine {
                 // the files inside it have been reconciled.
                 continue;
             }
-            await this.ensureRemoteFolder(path);
+            await this.folderStep(path, async () => void (await this.ensureRemoteFolder(path)));
         }
 
         const locallyDeleted = new Map<string, string>();
@@ -1987,10 +2099,30 @@ export class SyncEngine {
                 locallyDeleted.set(path, uid);
                 continue;
             }
-            await this.vault.ensureFolder(path);
-            this.state.setSynced(path, uid, 'folder');
+            await this.folderStep(path, async () => {
+                await this.vault.ensureFolder(path);
+                this.state.setSynced(path, uid, 'folder');
+            });
         }
         return locallyDeleted;
+    }
+
+    /**
+     * One folder's step in {@link syncFolders}. A folder that cannot be made
+     * (a name the disk refuses, a lock) is logged and passed over, so the rest
+     * of the pass still runs; the files inside it then fail one by one, and
+     * are retried. Being offline still ends the pass, since nothing else would
+     * get through either.
+     */
+    private async folderStep(path: string, step: () => Promise<void>): Promise<void> {
+        try {
+            await step();
+        } catch (error) {
+            if (isOffline(error) || error instanceof SyncStoppedError) {
+                throw error;
+            }
+            this.logger.warn(`Could not create the folder "${path}"; going on with the rest`, error);
+        }
     }
 
     /**
@@ -2214,6 +2346,19 @@ export class SyncEngine {
             }
         }
 
+        // A file with no revision that can be read (still uploading on
+        // another device, or one that will not decrypt) is not a deleted
+        // one: without this it would read as gone and be deleted here.
+        const found = (path: string, node: NodeEntity) => {
+            const state = drive.toRemoteState(node);
+            if (state) {
+                view.states.set(path, state);
+            } else {
+                this.logger.info(`Leaving "${path}" alone: Drive has it, but no version of it that can be read`);
+                view.skip.add(path);
+            }
+        };
+
         for (const [uid, path] of byUid) {
             if (view.skip.has(path)) {
                 continue;
@@ -2231,7 +2376,7 @@ export class SyncEngine {
                 continue;
             }
             if (this.isAtPath(node, path)) {
-                view.states.set(path, drive.toRemoteState(node));
+                found(path, node);
                 continue;
             }
 
@@ -2247,7 +2392,7 @@ export class SyncEngine {
                     break;
                 case 'at':
                     if (location.path === path) {
-                        view.states.set(path, drive.toRemoteState(node));
+                        found(path, node);
                     } else {
                         if (await this.followRemoteMove(path, location.path, 'file')) {
                             view.paths.delete(path);
@@ -2255,7 +2400,7 @@ export class SyncEngine {
                             view.states.set(path, undefined);
                         }
                         view.paths.add(location.path);
-                        view.states.set(location.path, drive.toRemoteState(node));
+                        found(location.path, node);
                     }
                     break;
                 default:
@@ -2360,7 +2505,9 @@ export class SyncEngine {
      */
     private dailyWalkDue(now = Date.now()): boolean {
         const last = this.state.getLastFullSync();
-        if (last === null || now - last <= FULL_SYNC_INTERVAL_MS) {
+        // A last walk in the future means the clock was set back since; that
+        // must not put the next walk off until the clock catches up.
+        if (last === null || (last <= now && now - last <= FULL_SYNC_INTERVAL_MS)) {
             return false;
         }
         return this.polls.quietFor(now) > IDLE_WALK_AFTER_MS || (this.environment.isHidden?.() ?? false);
@@ -2754,7 +2901,12 @@ export class SyncEngine {
     private resolverFor(path: string, reason: ConflictReason): ConflictResolver {
         const override = this.policyOverrides.get(path);
         if (override) {
-            return this.createResolver(this.drive!, override);
+            // A choice made in the conflicts dialog. "Keep a copy of the
+            // version that loses" is only shown, and only means anything to
+            // the user, under a one-sided policy; under any other, a setting
+            // they cannot see must not make the button discard their edits.
+            const oneSided = ['prefer-local', 'prefer-remote', 'prefer-newest'].includes(this.settings.conflictPolicy);
+            return this.createResolver(this.drive!, override, this.settings.keepConflictCopies || !oneSided);
         }
         if (!this.filter.isConfigPath(path)) {
             return this.resolver!;

@@ -7,6 +7,7 @@ import { MIN_POLL_SECONDS } from '../settings';
 import { checkExcludePatterns } from '../sync/paths';
 import type { ConflictPolicy } from '../sync/types';
 import type { LogLevel } from '../util/logger';
+import { ConfirmModal } from './confirmModal';
 import { ConflictsModal } from './conflictsModal';
 import { FolderPickerModal } from './folderPickerModal';
 import { SignInModal } from './signInModal';
@@ -344,8 +345,15 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
                                     new Notice('Proton Drive Sync: sign in and choose a Drive folder first.');
                                     return;
                                 }
-                                await getRuntime().engine.syncNow();
-                                new Notice('Proton Drive Sync: finished.');
+                                const engine = getRuntime().engine;
+                                if (await engine.syncNow()) {
+                                    new Notice('Proton Drive Sync: finished.');
+                                } else {
+                                    const summary = engine.getSummary();
+                                    new Notice(
+                                        `Proton Drive Sync: did not finish (${summary.lastError ?? summary.status}).`,
+                                    );
+                                }
                             }),
                         );
                     },
@@ -567,10 +575,20 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
                             button
                                 .setButtonText('Rebuild')
                                 .setDestructive()
-                                .onClick(async () => {
-                                    await this.plugin.rebuildState();
-                                    new Notice('Proton Drive Sync: sync state rebuilt.');
-                                }),
+                                .onClick(() =>
+                                    new ConfirmModal(this.app, {
+                                        title: 'Rebuild sync state?',
+                                        text:
+                                            'This device forgets the last sync and compares every file again. ' +
+                                            'Nothing is deleted, but files that differ between this vault and ' +
+                                            'Proton Drive become conflicts.',
+                                        action: 'Rebuild',
+                                        run: async () => {
+                                            await this.plugin.rebuildState();
+                                            new Notice('Proton Drive Sync: sync state rebuilt.');
+                                        },
+                                    }).open(),
+                                ),
                         );
                     },
                 },

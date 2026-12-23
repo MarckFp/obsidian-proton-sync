@@ -6,7 +6,13 @@ import { DriveEventType, type ProtonDriveClient } from '@protontech/drive-sdk';
 import { DEFAULT_SETTINGS, DEVICES_FOLDER, type PluginSettings } from '../src/settings';
 import { DeviceRegistry } from '../src/sync/devices';
 import { DriveIO } from '../src/sync/drive';
-import { SyncEngine, type ConflictEvent, type EngineEnvironment, type PendingChange } from '../src/sync/engine';
+import {
+    SyncEngine,
+    type ConflictEvent,
+    type EngineEnvironment,
+    type PendingChange,
+    type PlannedDeletions,
+} from '../src/sync/engine';
 import { SyncState } from '../src/sync/state';
 import { sha1Hex } from '../src/util/hash';
 import { Logger } from '../src/util/logger';
@@ -31,6 +37,7 @@ async function setup(
         onSettingsAdopted?: (paths: string[]) => void;
         onDevicesChanged?: () => void;
         onUnportableName?: (path: string) => void;
+        confirmDeletions?: (deletions: PlannedDeletions) => Promise<boolean>;
     } = {},
 ) {
     const vault = options.vault ?? new MemoryVault();
@@ -60,6 +67,7 @@ async function setup(
             },
             onDevicesChanged: () => options.onDevicesChanged?.(),
             onUnportableName: (path) => options.onUnportableName?.(path),
+            ...(options.confirmDeletions && { confirmDeletions: options.confirmDeletions }),
         },
         { configDir: '.obsidian', pluginDir: PLUGIN_DIR, pluginId: 'proton-drive-sync' },
         options.environment,
@@ -678,6 +686,25 @@ describe('SyncEngine — review fixes', () => {
         assert.equal(vault.read('a.md'), 'remote a');
         assert.equal(vault.read('b.md'), 'local b', 'untouched');
         assert.equal(state.isConflicted('b.md'), true);
+    });
+
+    it('keeps the losing version when a conflict is settled by hand, whatever a hidden setting says (issue #40)', async () => {
+        const vault = new MemoryVault();
+        vault.write('a.md', 'base a');
+        const { drive, engine } = await setup({
+            vault,
+            settings: { conflictPolicy: 'manual', keepConflictCopies: false },
+        });
+        vault.write('a.md', 'local a');
+        drive.put('a.md', 'remote a');
+        await engine.syncNow();
+
+        await engine.resolveConflict('a.md', 'prefer-remote');
+
+        assert.equal(vault.read('a.md'), 'remote a');
+        const copies = vault.notePaths().filter((path) => path !== 'a.md');
+        assert.equal(copies.length, 1);
+        assert.equal(vault.read(copies[0]!), 'local a');
     });
 
     it('pairs up a file created with the same bytes on two devices at once', async () => {
@@ -2337,5 +2364,111 @@ describe('SyncEngine — recently deleted', () => {
             items.map((item) => [item.path, item.isFolder]),
             [['archive', true]],
         );
+    });
+});
+
+describe('SyncEngine — stopping during a pass (issue #40)', () => {
+    it('carries out nothing more once stopped, and reports no failure', async () => {
+        const vault = new MemoryVault();
+        for (let i = 0; i < 20; i++) {
+            vault.write(`Note ${i}.md`, `note ${i}`);
+        }
+        const { drive, engine, state } = await setup({ vault, settings: { transferConcurrency: 1 }, start: false });
+        drive.duringNewFileUpload = () => {
+            drive.duringNewFileUpload = null;
+            void engine.stop();
+        };
+
+        await engine.start(drive.client() as unknown as ProtonDriveClient, SYNC_ROOT);
+        await engine.stop();
+
+        const uploaded = drive.notePaths().length;
+        assert.ok(uploaded >= 1 && uploaded <= 3, `uploaded ${uploaded}`);
+        assert.equal(engine.getSummary().lastError, null);
+        assert.equal(state.getLastFullSync(), null);
+    });
+});
+
+describe('SyncEngine — a pass that deletes many files (issue #40)', () => {
+    async function syncedVault(count: number, answer: boolean) {
+        const vault = new MemoryVault();
+        for (let i = 0; i < count; i++) {
+            vault.write(`Notes/${i}.md`, `note ${i}`);
+        }
+        const asked: PlannedDeletions[] = [];
+        const ctx = await setup({
+            vault,
+            confirmDeletions: async (deletions) => {
+                asked.push(deletions);
+                if (!answer) {
+                    ctx.engine.pause();
+                }
+                return answer;
+            },
+        });
+        assert.equal(ctx.drive.notePaths().length, count);
+        return { ...ctx, asked };
+    }
+
+    it('asks before deleting most of Drive, and deletes nothing when held', async () => {
+        const { vault, drive, engine, asked } = await syncedVault(30, false);
+        for (let i = 0; i < 30; i++) {
+            vault.remove(`Notes/${i}.md`);
+        }
+        await engine.syncNow();
+
+        assert.deepEqual(asked, [{ inVault: 0, onDrive: 30, recorded: 30 }]);
+        assert.equal(drive.notePaths().length, 30);
+        assert.equal(engine.getSummary().status, 'paused');
+        assert.equal(engine.getSummary().lastError, null);
+    });
+
+    it('deletes them once the user goes ahead', async () => {
+        const { vault, drive, engine, asked } = await syncedVault(30, true);
+        for (let i = 0; i < 30; i++) {
+            vault.remove(`Notes/${i}.md`);
+        }
+        await engine.syncNow();
+
+        assert.equal(asked.length, 1);
+        assert.equal(drive.notePaths().length, 0);
+    });
+
+    it('asks before emptying the vault when the Drive folder is emptied', async () => {
+        const { vault, drive, engine, asked } = await syncedVault(30, false);
+        for (let i = 0; i < 30; i++) {
+            drive.trash(`Notes/${i}.md`);
+        }
+        await engine.syncNow();
+
+        assert.deepEqual(asked, [{ inVault: 30, onDrive: 0, recorded: 30 }]);
+        assert.equal(vault.notePaths().length, 30);
+    });
+
+    it('does not ask about a few deletions', async () => {
+        const { vault, drive, engine, asked } = await syncedVault(30, false);
+        for (let i = 0; i < 5; i++) {
+            vault.remove(`Notes/${i}.md`);
+        }
+        await engine.syncNow();
+
+        assert.deepEqual(asked, []);
+        assert.equal(drive.notePaths().length, 25);
+    });
+});
+
+describe('SyncEngine — a Drive file with no readable version (issue #40)', () => {
+    it('keeps the local file instead of reading it as deleted', async () => {
+        const vault = new MemoryVault();
+        vault.write('Kept.md', 'kept');
+        const { drive, engine, state } = await setup({ vault });
+        assert.equal(drive.text('Kept.md'), 'kept');
+
+        // Still listed, but nothing in it can be read.
+        delete drive.at('Kept.md')!.revision;
+        await engine.syncNow();
+
+        assert.equal(vault.read('Kept.md'), 'kept');
+        assert.equal(state.get('Kept.md')?.type, 'file');
     });
 });

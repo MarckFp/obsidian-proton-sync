@@ -159,7 +159,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     transferConcurrency: 3,
 
     maxFileSizeMb: 0,
-    mobileMaxFileSizeMb: 0,
+    // Phones hold a whole file in memory while it transfers, and a video of a
+    // few hundred megabytes can bring the app down. Existing installs keep
+    // the value they saved.
+    mobileMaxFileSizeMb: 100,
     wifiOnly: false,
     excludePatterns: [],
     syncObsidianConfig: true,

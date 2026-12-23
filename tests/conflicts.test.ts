@@ -195,6 +195,19 @@ describe('ConflictResolver — merge', () => {
         );
     });
 
+    it('keeps both rather than merge text that is not UTF-8 (issue #40)', async () => {
+        const { drive } = stubDrive({ revisions: { 'rev-1': ancestor } });
+        // "café" in Windows-1252: the é is a lone 0xE9, invalid as UTF-8.
+        const cp1252 = new Uint8Array([...new TextEncoder().encode('line one\nline two\ncaf'), 0xe9]).buffer;
+        const original = drive.downloadRevision.bind(drive);
+        drive.downloadRevision = async (uid: string) => (uid === 'rev-2' ? cp1252 : original(uid));
+
+        const result = await resolver('merge', drive).resolve(
+            context({ readLocalText: async () => 'LINE ONE\nline two\nline three' }),
+        );
+        assert.equal(result.action, 'keep-both');
+    });
+
     it('fetches the ancestor by the revision uid the last sync recorded', async () => {
         const { drive, calls } = stubDrive({
             revisions: { 'rev-1': ancestor, 'rev-2': ancestor },

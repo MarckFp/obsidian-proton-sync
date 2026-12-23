@@ -220,6 +220,23 @@ export type EngineHooks = {
      * per path and session, and never on Windows, which cannot make such names.
      */
     onUnportableName?: (path: string) => void;
+    /**
+     * A pass is about to delete a large share of the synced files, which is
+     * more often a vault or Drive folder gone missing than a clean-up: resolve
+     * true to go ahead, false to hold everything. Without it, the pass goes
+     * ahead. See `MASS_DELETION_MIN`.
+     */
+    confirmDeletions?: (deletions: PlannedDeletions) => Promise<boolean>;
+};
+
+/** How many recorded files a pass would delete, on each side. */
+export type PlannedDeletions = {
+    /** Gone from Drive, so deleted from this vault. */
+    inVault: number;
+    /** Gone from this vault, so deleted from Drive. */
+    onDrive: number;
+    /** Files the last sync recorded, for scale. */
+    recorded: number;
 };
 
 /** Where this vault keeps things the path filter needs to know about. */
