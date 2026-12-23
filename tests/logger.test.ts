@@ -82,3 +82,27 @@ describe('the log never carries note names by default', () => {
         }
     });
 });
+
+describe('the log buffer (issue #40)', () => {
+    it('follows a level changed after the scoped loggers were made', () => {
+        const root = new Logger('info');
+        const child = root.getLogger('sync');
+        child.debug('hidden');
+        root.setLevel('debug');
+        child.debug('shown');
+        assert.deepEqual(
+            root.getEntries().map((entry) => entry.message),
+            ['shown'],
+        );
+    });
+
+    it('keeps why something failed, causes included, and redacted', () => {
+        setLogShowsNames(false);
+        const logger = new Logger('info');
+        const cause = new Error('EBUSY: resource busy, open "Tajné/poznámka.md"');
+        logger.warn('Could not save', new Error('Write failed', { cause }));
+        const message = logger.getEntries().at(-1)?.message ?? '';
+        assert.ok(message.startsWith('Could not save: Write failed, caused by EBUSY'), message);
+        assert.ok(!message.includes('Tajné'), message);
+    });
+});

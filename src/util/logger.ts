@@ -68,6 +68,17 @@ export function redactNames(text: string): string {
 }
 
 /** An error with its message and stack redacted — the stack kept, not thrown away. */
+/** An error and up to two of its causes, on one line. Already redacted. */
+function describeError(error: Error): string {
+    const parts: string[] = [];
+    let current: unknown = error;
+    for (let depth = 0; depth < 3 && current instanceof Error; depth++) {
+        parts.push(current.name && current.name !== 'Error' ? `${current.name}: ${current.message}` : current.message);
+        current = (current as { cause?: unknown }).cause;
+    }
+    return parts.join(', caused by ');
+}
+
 function redactError(error: Error): Error {
     const copy = new Error(redactNames(error.message));
     copy.name = redactNames(error.name);
@@ -177,14 +188,25 @@ export class Logger {
     }
 
     private write(level: LogLevel, message: string, args: unknown[]): void {
-        if (LEVEL_ORDER[level] < LEVEL_ORDER[this.minLevel]) {
+        // The root's level: children are made once, at load, and a level
+        // changed in settings afterwards has to reach them too.
+        if (LEVEL_ORDER[level] < LEVEL_ORDER[(this.root ?? this).minLevel]) {
             return;
         }
 
         const safeMessage = redactNames(message);
         const safeArgs = args.map((arg) => redactArgument(arg));
 
-        const entry: LogEntry = { time: Date.now(), level, scope: this.scope, message: safeMessage };
+        // The buffer keeps text only, which is what "Copy sync log" hands
+        // over; without the error, a line says that something failed but
+        // not why.
+        const reasons = safeArgs.filter((arg): arg is Error => arg instanceof Error).map(describeError);
+        const entry: LogEntry = {
+            time: Date.now(),
+            level,
+            scope: this.scope,
+            message: reasons.length === 0 ? safeMessage : `${safeMessage}: ${reasons.join('; ')}`,
+        };
         const target = this.root ?? this;
         target.buffer.push(entry);
         if (target.buffer.length > Logger.BUFFER_SIZE) {
