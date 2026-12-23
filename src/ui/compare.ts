@@ -218,7 +218,8 @@ async function readIfExists(app: App, path: string): Promise<string> {
 
 async function trash(app: App, path: string): Promise<void> {
     const file = app.vault.getAbstractFileByPath(path);
-    if (file) {
-        await app.fileManager.trashFile(file);
+    // Obsidian before 1.16 resolves with nothing; only false means the file stayed.
+    if (file && (await app.fileManager.trashFile(file)) === false) {
+        throw new Error('the copy could not be deleted');
     }
 }

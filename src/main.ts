@@ -241,7 +241,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                 isMobile: Platform.isMobileApp,
                 windows: Platform.isWin,
                 isMetered: () => networkConnection()?.type === 'cellular',
-                isHidden: () => document.visibilityState === 'hidden',
+                isHidden: () => this.mainDocument().visibilityState === 'hidden',
                 openEditor: (path) => this.openEditor(path),
             },
         );
@@ -1351,6 +1351,16 @@ export default class ProtonDriveSyncPlugin extends Plugin {
      * or getting the network back, checks Drive straight away instead of
      * waiting out a poll interval that may have been frozen in the background.
      */
+    /**
+     * The main window's document. Going to the background, and activity that
+     * restarts the PIN's clock, are about the app as a whole, and the main
+     * window lives as long as the plugin; `activeDocument` would be whichever
+     * popout had focus at the time, which can close.
+     */
+    private mainDocument(): Document {
+        return this.app.workspace.containerEl.doc;
+    }
+
     private registerLifecycleEvents(): void {
         // The current-note indicator follows the note in view and its edits.
         const update = () => this.updateNoteIndicators();
@@ -1359,8 +1369,9 @@ export default class ProtonDriveSyncPlugin extends Plugin {
         this.registerEvent(this.app.workspace.on('file-open', update));
         this.registerEvent(this.app.vault.on('modify', update));
 
-        this.registerDomEvent(document, 'visibilitychange', () => {
-            if (document.visibilityState === 'hidden') {
+        const mainDocument = this.mainDocument();
+        this.registerDomEvent(mainDocument, 'visibilitychange', () => {
+            if (mainDocument.visibilityState === 'hidden') {
                 this.engine.flushPendingEdits();
                 // The OS may close the app from the background; save the
                 // expiry as it stands.
@@ -1378,8 +1389,8 @@ export default class ProtonDriveSyncPlugin extends Plugin {
         });
 
         // Using Obsidian restarts the PIN's clock.
-        this.registerDomEvent(document, 'pointerdown', () => this.onActivity());
-        this.registerDomEvent(document, 'keydown', () => this.onActivity());
+        this.registerDomEvent(mainDocument, 'pointerdown', () => this.onActivity());
+        this.registerDomEvent(mainDocument, 'keydown', () => this.onActivity());
         this.registerInterval(
             window.setInterval(() => {
                 if (this.lockDue()) {
