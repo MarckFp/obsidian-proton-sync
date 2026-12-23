@@ -77,12 +77,35 @@ export function staysInVault(path: string, windows: boolean): boolean {
  * drops them. There `.Obsidian/plugins./x` is the same folder as
  * `.obsidian/plugins/x`, so an exclusion that keeps code out must catch both;
  * see {@link PathFilter}.
+ *
+ * Folded generously, since a key that merges too much only excludes more:
+ * compatibility forms are unified (`ſ` is `s`), case goes through upper case
+ * first (`ı` is `i`), and characters some filesystems ignore are dropped.
  */
 export function aliasKey(path: string): string {
     return path
         .split('/')
-        .map((segment) => segment.replace(/[. ]+$/, '').toLowerCase())
+        .map((segment) =>
+            segment
+                .normalize('NFKC')
+                .replace(IGNORABLE, '')
+                .toUpperCase()
+                .toLowerCase()
+                .replace(/[. ]+$/, ''),
+        )
         .join('/');
+}
+
+/** Zero-width and direction marks, which macOS has ignored in names. */
+const IGNORABLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+/**
+ * Shaped like a Windows short (8.3) name, `OBSIDI~1` or `NOTES~2.MD`, which
+ * Windows resolves to whatever long name it was generated for. A file synced
+ * under such a name could land inside a folder the exclusions keep out.
+ */
+export function isShortNameAlias(segment: string): boolean {
+    return /^[^.~]{1,6}~\d{1,6}(\.[^.]{1,3})?$/.test(segment);
 }
 
 /** True when `path` is `folder` itself or anything below it. */
@@ -141,7 +164,12 @@ export function windowsName(name: string, n = 1): string | null {
         .map((char) => (windowsForbids(char) ? '-' : char))
         .join('')
         .replace(/[. ]+$/, '');
-    const { stem, extension } = splitExtension(cleaned);
+    // A reserved name is the part before the first dot, so the suffix goes
+    // there: `com1.tar (renamed…).gz` would still start with `com1.` and be
+    // renamed again on every pass.
+    const dot = reserved ? cleaned.indexOf('.') : -1;
+    const { stem, extension } =
+        dot > 0 ? { stem: cleaned.slice(0, dot), extension: cleaned.slice(dot) } : splitExtension(cleaned);
     return `${stem || 'unnamed'} (renamed for Windows${n === 1 ? '' : ` ${n}`})${extension}`;
 }
 
@@ -222,6 +250,7 @@ export class PathFilter {
      * out of a shared vault.
      */
     private readonly builtIn: RegExp[];
+    private readonly configAlias: string;
     /** The user's own patterns, matched as written. */
     private readonly user: RegExp[];
 
@@ -241,6 +270,7 @@ export class PathFilter {
             patterns.push(...codeExclusions(configDir));
         }
         this.builtIn = patterns.map((pattern) => globToRegExp(aliasKey(pattern)));
+        this.configAlias = aliasKey(configDir);
         this.user = userPatterns
             .map((p) => p.trim())
             .filter(Boolean)
@@ -254,7 +284,24 @@ export class PathFilter {
 
     isExcluded(path: string): boolean {
         const alias = aliasKey(path);
-        return this.builtIn.some((matcher) => matcher.test(alias)) || this.user.some((matcher) => matcher.test(path));
+        return (
+            this.builtIn.some((matcher) => matcher.test(alias)) ||
+            this.reachesByShortName(alias) ||
+            this.user.some((matcher) => matcher.test(path))
+        );
+    }
+
+    /**
+     * A short-name segment where it could stand for the config folder or
+     * something in it: at the top of the vault, or anywhere inside the config
+     * folder. Excluded on every device, so all of them agree on what syncs.
+     */
+    private reachesByShortName(alias: string): boolean {
+        const segments = alias.split('/');
+        if (isShortNameAlias(segments[0])) {
+            return true;
+        }
+        return isWithin(alias, this.configAlias) && segments.some(isShortNameAlias);
     }
 
     /** True when the path itself, or any folder above it, is excluded. */

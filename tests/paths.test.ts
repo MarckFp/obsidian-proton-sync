@@ -42,8 +42,16 @@ describe('windowsName', () => {
     it('renames reserved device names, with or without an extension', () => {
         assert.equal(windowsName('aux.md'), 'aux (renamed for Windows).md');
         assert.equal(windowsName('CON'), 'CON (renamed for Windows)');
-        assert.equal(windowsName('com1.tar.gz'), 'com1.tar (renamed for Windows).gz');
+        assert.equal(windowsName('com1.tar.gz'), 'com1 (renamed for Windows).tar.gz');
         assert.equal(windowsName('LPT9 .txt'), 'LPT9  (renamed for Windows).txt');
+    });
+
+    it('gives names it does not rename again (issue #40)', () => {
+        for (const name of ['aux.md', 'CON', 'com1.tar.gz', 'aux.a.b.c', 'LPT9 .txt', 'a?b.md', 'note.']) {
+            const renamed = windowsName(name);
+            assert.notEqual(renamed, null, name);
+            assert.equal(windowsName(renamed!), null, renamed!);
+        }
     });
 
     it('replaces characters Windows refuses, and drops trailing dots and spaces', () => {
@@ -132,6 +140,28 @@ describe('PathFilter — other spellings of an excluded path', () => {
             assert.equal(shared.isExcludedWithAncestors(path), true, path);
         }
         assert.equal(shared.isExcluded('.obsidian/app.json'), false);
+    });
+
+    it('also catches look-alike letters and invisible characters (issue #40)', () => {
+        for (const path of [
+            '.obſidian/plugins/evil/main.js',
+            '.obsıdian/plugins/evil/main.js',
+            '.ＯＢＳＩＤＩＡＮ/plugins/evil/main.js',
+            '.obsi\u200Bdian/plugins/evil/main.js',
+            '.obsidian/plug\u00ADins/evil/main.js',
+        ]) {
+            assert.equal(shared.isExcludedWithAncestors(path), true, path);
+        }
+    });
+
+    it('keeps out Windows short names that could stand for the config folder (issue #40)', () => {
+        const own = new PathFilter([], true, '.obsidian', '.obsidian/plugins/proton-drive-sync');
+        for (const path of ['OBSIDI~1/plugins/evil/main.js', 'obsidi~1/app.json', '.obsidian/PLUGIN~1/evil/main.js']) {
+            assert.equal(own.isExcludedWithAncestors(path), true, path);
+        }
+        for (const path of ['Projects/draft~2.md', 'Notes/OBSIDI~1.md', 'a~b.md', 'Daily notes/2024~01~02.md']) {
+            assert.equal(own.isExcludedWithAncestors(path), false, path);
+        }
     });
 
     it('matches the user’s own patterns exactly as written', () => {
