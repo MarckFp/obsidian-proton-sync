@@ -533,6 +533,29 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
                     control: { type: 'toggle', key: 'logShowsNames' },
                 },
                 {
+                    name: 'Clear cached Drive metadata',
+                    desc:
+                        'The plugin keeps the names and sizes of the files it has seen on Drive between starts, ' +
+                        'encrypted with your session, so it does not have to ask Drive for them again. That ' +
+                        'includes folders you browsed while choosing where the vault lives. Clearing it deletes ' +
+                        'nothing on Drive or in the vault; the plugin asks Drive again as it needs to, so the next ' +
+                        'sync makes more requests.',
+                    render: (setting) => {
+                        setting.addButton((button) =>
+                            button.setButtonText('Clear').onClick(async () => {
+                                // Taken from under a transfer in progress, an entry
+                                // the SDK just wrote would be missing when it reads it.
+                                if (getRuntime().engine.getSummary().status === 'syncing') {
+                                    new Notice('Proton Drive Sync: wait for the sync to finish, then clear the cache.');
+                                    return;
+                                }
+                                await getRuntime().session.clearCache();
+                                new Notice('Proton Drive Sync: cached Drive metadata cleared.');
+                            }),
+                        );
+                    },
+                },
+                {
                     name: 'Rebuild sync state',
                     desc:
                         'Forgets what this device knows about the last sync and compares everything from scratch. ' +
