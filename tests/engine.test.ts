@@ -1393,6 +1393,93 @@ describe('SyncEngine — changes from Drive that could not be settled the first 
     });
 });
 
+describe('SyncEngine — deleting a note open in an editor (issue #44)', () => {
+    /**
+     * A note synced to Drive, open in an editor, then trashed on Drive by
+     * another device. The editor stands in for Obsidian's: until it is
+     * closed, a save it still had pending writes the note back after the
+     * deletion, which is how the note used to come back on every device.
+     */
+    async function deletedElsewhereWhileOpen(shown?: string) {
+        const vault = new MemoryVault();
+        vault.write('note.md', 'hello');
+        const events: string[] = [];
+        let open = true;
+        const editor = {
+            content: shown ?? 'hello',
+            text: () => editor.content,
+            replace: (next: string) => {
+                editor.content = next;
+            },
+            close: async () => {
+                events.push('close');
+                open = false;
+            },
+        };
+        const { drive, engine, settled } = await setup({
+            vault,
+            environment: { isMobile: true, isMetered: () => false, openEditor: () => (open ? editor : null) },
+        });
+        await settled();
+        vault.viaVaultApi.length = 0;
+
+        drive.trash('note.md');
+        await engine.syncNow();
+        await settled();
+        events.push(...vault.viaVaultApi.map(([op]) => op));
+        if (open) {
+            // The pending save lands.
+            vault.write('note.md', editor.content);
+        }
+        await engine.syncNow();
+        await settled();
+        return { vault, drive, events };
+    }
+
+    it('closes the editor before deleting, so no pending save brings the note back', async () => {
+        const { vault, drive, events } = await deletedElsewhereWhileOpen();
+        assert.deepEqual(events, ['close', 'trash']);
+        assert.equal(vault.read('note.md'), undefined);
+        assert.equal(drive.text('note.md'), undefined, 'not uploaded again');
+    });
+
+    it('does not upload a note again that could not be deleted, and deletes it once it can', async () => {
+        const vault = new MemoryVault();
+        vault.write('note.md', 'hello');
+        const app = vault.app();
+        let stuck = true;
+        const adapter = app.vault.adapter as unknown as Record<string, (path: string) => Promise<unknown>>;
+        const remove = adapter.remove;
+        app.fileManager.trashFile = async () => false;
+        adapter.trashSystem = async () => false;
+        adapter.trashLocal = adapter.remove = async (path) => (stuck ? undefined : remove(path));
+        vault.app = () => app;
+        const { drive, engine, settled } = await setup({ vault });
+        await settled();
+
+        drive.trash('note.md');
+        await engine.syncNow();
+        await settled();
+        await engine.syncNow();
+        await settled();
+        assert.equal(vault.read('note.md'), 'hello', 'still here');
+        assert.equal(drive.text('note.md'), undefined, 'and not uploaded as a new note');
+
+        stuck = false;
+        await engine.syncNow();
+        await settled();
+        assert.equal(vault.read('note.md'), undefined);
+        assert.equal(drive.text('note.md'), undefined);
+    });
+
+    it('keeps the note when the editor holds typing not saved yet', async () => {
+        const { vault, drive, events } = await deletedElsewhereWhileOpen('hello, and more typed here');
+        assert.ok(!events.includes('trash'));
+        assert.equal(vault.read('note.md'), 'hello, and more typed here');
+        assert.equal(drive.text('note.md'), 'hello, and more typed here', 'the edit wins over the deletion');
+    });
+});
+
 describe('SyncEngine — checking Drive just before uploading', () => {
     it('merges an edit another device uploaded after the decision, instead of uploading over it', async () => {
         const vault = new MemoryVault();

@@ -1155,8 +1155,10 @@ export class SyncEngine {
                 return;
 
             case 'delete-local':
+                await this.releaseEditor(path);
                 // Checked again right before the delete: an edit saved since
-                // the decision turns this into a conflict, which keeps it.
+                // the decision, closing the editor's included, turns this into
+                // a conflict, which keeps it.
                 if (await this.localMoved(path, local)) {
                     throw new LocalChangedError(path);
                 }
@@ -1417,11 +1419,11 @@ export class SyncEngine {
 
         const merged = mergeThreeWay(diskText, editorText, remoteText);
         if (!merged.merged) {
-            throw new EditorBusyError(path, false);
+            throw new EditorBusyError(path, 'overlapping');
         }
         editor.replace(merged.text);
         this.mergedIntoEditor.set(path, revisionUid);
-        throw new EditorBusyError(path, true);
+        throw new EditorBusyError(path, 'merged');
     }
 
     /**
@@ -1475,6 +1477,28 @@ export class SyncEngine {
         } finally {
             end();
         }
+    }
+
+    /**
+     * Before deleting a note another device deleted: close the editors
+     * showing it.
+     *
+     * An editor saves a couple of seconds after every change, including the
+     * ones {@link downloadIntoEditor} puts in. A save still pending when the
+     * file goes would write it back, and the next pass would find a file with
+     * no record and upload it as new, undoing the deletion everywhere (#44).
+     * Unsaved typing is an edit made after the deletion was decided, and wins
+     * as a saved one would: the note stays, decided again once it is saved.
+     */
+    private async releaseEditor(path: string): Promise<void> {
+        const editor = isTextPath(path) ? (this.environment.openEditor?.(path) ?? null) : null;
+        if (!editor) {
+            return;
+        }
+        if (editor.text() !== (await this.vault.readText(path))) {
+            throw new EditorBusyError(path, 'deleting');
+        }
+        await editor.close?.();
     }
 
     /**
@@ -1562,7 +1586,7 @@ export class SyncEngine {
                 const editor = this.environment.openEditor?.(path) ?? null;
                 if (editor) {
                     if (editor.text() !== (await this.vault.readText(path))) {
-                        throw new EditorBusyError(path, false);
+                        throw new EditorBusyError(path, 'overlapping');
                     }
                     editor.replace(new TextDecoder().decode(resolution.content));
                 }

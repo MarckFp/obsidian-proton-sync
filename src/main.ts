@@ -1268,6 +1268,7 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                             editor.offsetToPos(current.length - end),
                         );
                     },
+                    close: () => this.closeEditors(path),
                 };
             }
         }
@@ -1341,6 +1342,23 @@ export default class ProtonDriveSyncPlugin extends Plugin {
                 compare: (path, copyPath) => compareWithConflictCopy(this.app, path, copyPath),
             });
         }, CONFLICT_NOTICE_DELAY_MS);
+    }
+
+    /**
+     * Close every tab showing a note that is about to be deleted. Each is saved
+     * first and then emptied, which waits for the view to let go of the file,
+     * so no save the editor still had pending can land after the deletion and
+     * bring the note back.
+     */
+    private async closeEditors(path: string): Promise<void> {
+        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+            const view = leaf.view;
+            if (view instanceof MarkdownView && view.file?.path === path) {
+                await view.save();
+                await leaf.setViewState({ type: 'empty' });
+                leaf.detach();
+            }
+        }
     }
 
     /**

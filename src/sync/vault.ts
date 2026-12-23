@@ -525,29 +525,50 @@ export class VaultIO {
      * in the config folder, goes to the system trash where the OS can still
      * recover it, falling back to the vault's own trash, and to a hard delete
      * only when neither is available.
+     *
+     * Throws if the file is still there afterwards. The caller forgets the
+     * path once this resolves, and a file left behind with no record reads
+     * as a new note on the next pass, which uploads it and undoes the
+     * deletion on every device (#44).
      */
     async trash(path: string): Promise<void> {
         this.checked(path);
         this.holdSelfWrite(path);
         try {
-            // Where Obsidian indexes it, the way the user chose in Files and
-            // links → Deleted files: system trash, the vault's .trash, or gone.
-            const file = this.indexed(path);
-            if (file) {
-                await this.app.fileManager.trashFile(file);
-                return;
-            }
-            await this.adapter.trashSystem(path).then(async (trashed) => {
-                if (!trashed) {
+            if (!(await this.trashThroughObsidian(path))) {
+                if (!(await this.adapter.trashSystem(path))) {
                     await this.adapter.trashLocal(path);
                 }
-            });
+            }
         } catch (error) {
             this.logger.warn(`Could not trash "${path}", removing it instead`, error);
             await this.adapter.remove(path);
         } finally {
             this.releaseSelfWrite(path);
         }
+        if (await this.adapter.exists(path)) {
+            throw new Error(`"${path}" could not be deleted`);
+        }
+    }
+
+    /**
+     * Where Obsidian indexes the file, delete it the way the user chose in
+     * Files and links → Deleted files: system trash, the vault's .trash, or
+     * gone. False when Obsidian does not index it, or reports that it left
+     * the file in place, which it can since 1.16; earlier versions resolve
+     * with nothing.
+     */
+    private async trashThroughObsidian(path: string): Promise<boolean> {
+        const file = this.indexed(path);
+        if (!file) {
+            return false;
+        }
+        const removed: boolean | undefined = await this.app.fileManager.trashFile(file);
+        if (removed === false) {
+            this.logger.warn(`Obsidian did not delete "${path}"; moving it to the trash directly`);
+            return false;
+        }
+        return true;
     }
 
     private holdSelfWrite(path: string): void {

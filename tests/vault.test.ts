@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import { LARGE_FILE_BYTES, VaultIO } from '../src/sync/vault';
 import { Logger } from '../src/util/logger';
 import { diskVault, exposeNodeRequire } from './support/diskAdapter';
+import { MemoryVault } from './support/fakes';
 
 const SILENT = new Logger('error');
 
@@ -152,5 +153,32 @@ describe('VaultIO — unfinished downloads (issue #6)', () => {
         await vault.removeLegacyPartialDownloads(['.big.mov.proton-sync.tmp', 'keep.tmp']);
         assert.equal(existsSync(disk.full('.big.mov.proton-sync.tmp')), false);
         assert.equal(existsSync(disk.full('keep.tmp')), true);
+    });
+});
+
+describe('VaultIO — deleting a file another device deleted (issue #44)', () => {
+    /** A vault whose file manager reports, as Obsidian 1.16 can, that it left the file where it was. */
+    function refusingVault() {
+        const memory = new MemoryVault();
+        memory.write('note.md', 'hello');
+        const app = memory.app();
+        app.fileManager.trashFile = async () => false;
+        return { memory, app };
+    }
+
+    it('moves the file to the trash itself when Obsidian reports it did not', async () => {
+        const { memory, app } = refusingVault();
+        await new VaultIO(app, SILENT).trash('note.md');
+        assert.equal(memory.read('note.md'), undefined);
+    });
+
+    it('fails, rather than resolving, when the file is still there afterwards', async () => {
+        const { memory, app } = refusingVault();
+        const adapter = app.vault.adapter as unknown as Record<string, unknown>;
+        adapter.trashSystem = async () => false;
+        adapter.trashLocal = async () => undefined;
+        adapter.remove = async () => undefined;
+        await assert.rejects(new VaultIO(app, SILENT).trash('note.md'), /could not be deleted/);
+        assert.equal(memory.read('note.md'), 'hello');
     });
 });

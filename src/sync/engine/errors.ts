@@ -8,18 +8,23 @@ export class LocalChangedError extends Error {
     }
 }
 
+const EDITOR_BUSY_MESSAGES = {
+    merged: (path: string) => `Merged the version of "${path}" from Drive into the open editor; it syncs once saved`,
+    overlapping: (path: string) =>
+        `"${path}" has unsaved edits that overlap the version from Drive; deciding again once saved`,
+    deleting: (path: string) =>
+        `"${path}" was deleted on another device but has unsaved edits here; keeping it, deciding again once saved`,
+};
+
 /**
- * A download for a note with unsaved typing in its editor was merged into the
- * editor, or left for the conflict policy, instead of written to disk. The
- * path is decided again once the editor has saved.
+ * A note with unsaved typing in its editor was not touched on disk: a
+ * download was merged into the editor or left for the conflict policy, or a
+ * deletion from another device was held back. The path is decided again once
+ * the editor has saved.
  */
 export class EditorBusyError extends Error {
-    constructor(path: string, merged: boolean) {
-        super(
-            merged
-                ? `Merged the version of "${path}" from Drive into the open editor; it syncs once saved`
-                : `"${path}" has unsaved edits that overlap the version from Drive; deciding again once saved`,
-        );
+    constructor(path: string, reason: keyof typeof EDITOR_BUSY_MESSAGES) {
+        super(EDITOR_BUSY_MESSAGES[reason](path));
         this.name = 'EditorBusyError';
     }
 }

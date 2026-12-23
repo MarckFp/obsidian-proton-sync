@@ -148,6 +148,11 @@ export type OpenEditor = {
     text(): string;
     /** Replace the text, as a minimal edit so the cursor and scroll position stay put. */
     replace(text: string): void;
+    /**
+     * Save, then close every tab showing the note, resolving once nothing is
+     * left that could write it again. Called before the note is deleted.
+     */
+    close?(): Promise<void>;
 };
 
 /** What the engine needs to know about the device it runs on. */
